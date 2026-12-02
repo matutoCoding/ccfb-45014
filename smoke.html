@@ -1,0 +1,83 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>wgsl smoke</title></head>
+<body>
+<script type="module">
+import { compositeWGSL, depthWGSL, lineWGSL, pointWGSL } from '/src/shaders.ts';
+
+const out = [];
+async function checkShader(device, name, code) {
+  device.pushErrorScope('validation');
+  const mod = device.createShaderModule({ code });
+  const info = await mod.getCompilationInfo();
+  const errs = info.messages.filter(m => m.type === 'error');
+  for (const e of errs) out.push(`${name}: ${e.lineNum}:${e.linePos} ${e.message}`);
+  const err = await device.popErrorScope();
+  if (err) out.push(`${name}: validation: ${err.message}`);
+  return mod;
+}
+
+try {
+  if (!navigator.gpu) throw new Error('no navigator.gpu');
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('no adapter');
+  const device = await adapter.requestDevice();
+
+  const composite = await checkShader(device, 'composite', compositeWGSL);
+  const depth = await checkShader(device, 'depth', depthWGSL);
+  const line = await checkShader(device, 'line', lineWGSL);
+  const point = await checkShader(device, 'point', pointWGSL);
+
+  // 管线创建(验证绑定布局/格式组合)
+  const meshLayout = [{ arrayStride: 36, attributes: [
+    { shaderLocation: 0, offset: 0, format: 'float32x3' },
+    { shaderLocation: 1, offset: 12, format: 'float32x3' },
+    { shaderLocation: 2, offset: 24, format: 'float32x2' },
+    { shaderLocation: 3, offset: 32, format: 'uint32' },
+  ]}];
+  const ds = { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' };
+  device.pushErrorScope('validation');
+  await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module: composite, entryPoint: 'vs', buffers: meshLayout },
+    fragment: { module: composite, entryPoint: 'fs', targets: [{ format: 'bgra8unorm' }] },
+    primitive: { topology: 'triangle-list' }, depthStencil: ds,
+  });
+  await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module: composite, entryPoint: 'vs', buffers: meshLayout },
+    fragment: { module: composite, entryPoint: 'fs', targets: [{ format: 'rgba32float' }] },
+    primitive: { topology: 'triangle-list' }, depthStencil: ds,
+  });
+  await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module: depth, entryPoint: 'vs', buffers: [meshLayout[0]] },
+    primitive: { topology: 'triangle-list' }, depthStencil: ds,
+  });
+  const lineLayout = [{ arrayStride: 24, attributes: [
+    { shaderLocation: 0, offset: 0, format: 'float32x3' },
+    { shaderLocation: 1, offset: 12, format: 'float32x3' },
+  ]}];
+  await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module: line, entryPoint: 'vs', buffers: lineLayout },
+    fragment: { module: line, entryPoint: 'fs', targets: [{ format: 'bgra8unorm' }] },
+    primitive: { topology: 'line-list' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+  });
+  await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module: point, entryPoint: 'vs', buffers: lineLayout },
+    fragment: { module: point, entryPoint: 'fs', targets: [{ format: 'bgra8unorm' }] },
+    primitive: { topology: 'point-list' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+  });
+  const perr = await device.popErrorScope();
+  if (perr) out.push('pipeline: ' + perr.message);
+} catch (e) {
+  out.push('fatal: ' + (e?.message ?? e));
+}
+document.body.textContent = out.length ? 'SMOKE FAIL\n' + out.join('\n') : 'SMOKE OK';
+</script>
+</body>
+</html>
